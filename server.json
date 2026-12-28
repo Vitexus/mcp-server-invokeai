@@ -108,6 +108,13 @@
           "isRequired": false,
           "isSecret": false,
           "default": "983040"
+        },
+        {
+          "name": "INVOKEAI_URL_UPLOAD",
+          "description": "true (default) lets upload_image download an image from a public http(s) image_url; false, 0 or no switches it off. Local and private network addresses are always refused.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "true"
         }
       ]
     }
@@ -908,7 +915,7 @@
           },
           {
             "name": "upload_image",
-            "description": "Upload an image from the client to InvokeAI and return its image_name, to be used as image_path of generate_video, img2img or upscale_image. For a file that is not on the server's disk. Creates a new image; each call uploads another copy.",
+            "description": "Upload an image to InvokeAI and return its image_name, to be used as image_path of generate_video, img2img or upscale_image. For a file that is not on the server's disk: send it as data_base64, or give a public image_url the server downloads itself (better for a large file or one you cannot write out in the call). Creates a new image; each call uploads another copy.",
             "title": "Upload Image",
             "annotations": {
               "readOnlyHint": false,
@@ -920,10 +927,32 @@
               "additionalProperties": false,
               "properties": {
                 "data_base64": {
-                  "description": "The image file (PNG, JPEG or WebP, at most 2097152 bytes) as base64, without a data: prefix",
-                  "maxLength": 2796204,
-                  "minLength": 1,
-                  "type": "string"
+                  "anyOf": [
+                    {
+                      "maxLength": 2796204,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "The image file (PNG, JPEG or WebP, at most 2097152 bytes) as base64, without a data: prefix. Give this or image_url."
+                },
+                "image_url": {
+                  "anyOf": [
+                    {
+                      "maxLength": 4096,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Instead of data_base64: a public http(s) address of the image (PNG, JPEG or WebP, at most 20971520 bytes), which the server downloads itself. Local and private network addresses are refused."
                 },
                 "sha256": {
                   "anyOf": [
@@ -939,9 +968,6 @@
                   "description": "SHA-256 of the file in hex (optional, recommended): a file damaged on the way is refused"
                 }
               },
-              "required": [
-                "data_base64"
-              ],
               "type": "object"
             }
           }

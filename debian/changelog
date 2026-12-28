@@ -8,6 +8,7 @@ mcp-server-invokeai (1.0.2-1) UNRELEASED; urgency=medium
   * Optional temporary download links for finished videos
     configured by the operator in /etc/mcp-server-invokeai/share.json.
   * New tool upload_image: send an image from the client as base64.
+  * upload_image: download from a public image_url (SSRF-safe, INVOKEAI_URL_UPLOAD).
   * Align package, module and entry point naming; retain legacy compatibility.
   * Add canonical server.json with stable UUID and introspected tool schemas.
   * Validate inputs, bound responses and redact backend transport errors.

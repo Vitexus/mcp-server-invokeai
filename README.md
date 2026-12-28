@@ -120,6 +120,7 @@ pip install -e .
 | `INVOKEAI_MAX_WAIT_SECONDS` | `25`                          | No     | Longest time one tool call waits for a job; longer `wait_seconds` and `INVOKEAI_GENERATION_TIMEOUT` are shortened to it. |
 | `INVOKEAI_MAX_INLINE_BYTES` | `524288`                      | No     | Largest file in bytes, before base64, sent inline or through `resources/read`; `0` switches both off. |
 | `INVOKEAI_MAX_RESPONSE_BYTES` | `983040`                    | No     | Largest whole tool or `resources/read` response, at least `262144`. See "Size limits". |
+| `INVOKEAI_URL_UPLOAD` | `true`                           | No     | Let `upload_image` download an image from a public http(s) `image_url`; `false`, `0` or `no` switches it off. Local and private addresses are always refused. |
 
 No credential parameters are accepted or logged. Do not put credentials in the
 API URL. For an InvokeAI in multi-user mode set `INVOKEAI_EMAIL` and
@@ -226,10 +227,20 @@ read-only mode by default.
 #### `upload_image`
 
 Upload an image that is not on the server's disk, and get the `image_name` to pass as
-`image_path` to `generate_video`, `img2img` or `upscale_image`. `data_base64` is the
-file (PNG, JPEG or WebP, at most 2 MiB) without a `data:` prefix. With the optional
-`sha256` a file damaged on the way is refused. A model that writes the base64 itself
-pays for it in tokens, so send a small copy.
+`image_path` to `generate_video`, `img2img` or `upscale_image`. Give exactly one of:
+
+- `data_base64`: the file (PNG, JPEG or WebP, at most 2 MiB) without a `data:` prefix.
+  A model that writes the base64 itself pays for it in tokens, so send a small copy.
+- `image_url`: a public `http://` or `https://` address of the image (at most 20 MiB),
+  which the server downloads itself. Use it when the client cannot put a whole file
+  into a tool call, as most chat apps cannot. The server connects only to public
+  internet addresses: loopback, private (e.g. `10.x`, `192.168.x`), link-local and
+  cloud metadata addresses are refused, also when a host name resolves to one or a
+  redirect (at most 5, each checked) leads there. The request goes to the address that
+  was checked, without proxies from the environment. `INVOKEAI_URL_UPLOAD=false`
+  switches `image_url` off.
+
+With the optional `sha256` a file damaged on the way is refused.
 
 #### `generate_video`
 

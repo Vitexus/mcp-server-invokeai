@@ -117,6 +117,13 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_INLINE_UPLOAD_BYTES = 2 * 1024 * 1024
 MAX_INLINE_UPLOAD_CHARS = (MAX_INLINE_UPLOAD_BYTES + 2) // 3 * 4
 MAX_INLINE_UPLOAD_PIXELS = 40_000_000
+# An image the server downloads itself from a public http(s) address (upload_image image_url).
+# Clients that cannot put a whole file into a tool call (most chat apps) can still hand one over.
+URL_UPLOAD = os.environ.get("INVOKEAI_URL_UPLOAD", "true").strip().lower() not in ("0", "false", "no", "off")
+MAX_URL_UPLOAD_BYTES = 20 * 1024 * 1024
+URL_UPLOAD_TIMEOUT = 30.0
+MAX_URL_REDIRECTS = 5
+MAX_URL_CHARS = 4096
 INLINE_UPLOAD_TYPES = {"PNG": ("upload.png", "image/png"), "JPEG": ("upload.jpg", "image/jpeg"),
                        "WEBP": ("upload.webp", "image/webp")}
 MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024  # an answer of the InvokeAI API
@@ -1040,8 +1047,13 @@ def _inline_image(data_base64: str, sha256: Optional[str]) -> tuple[bytes, str, 
         data = base64.b64decode(data_base64, validate=True)
     except (binascii.Error, ValueError):
         raise ToolError("data_base64 is not valid base64; send only the encoded file, without a data: prefix.") from None
-    if len(data) > MAX_INLINE_UPLOAD_BYTES:
-        raise ToolError(f"The image is too large to upload (limit {MAX_INLINE_UPLOAD_BYTES} bytes); send a smaller copy.")
+    return _checked_image(data, sha256, MAX_INLINE_UPLOAD_BYTES)
+
+
+def _checked_image(data: bytes, sha256: Optional[str], limit: int) -> tuple[bytes, str, tuple[int, int]]:
+    """Check that `data` is one whole PNG, JPEG or WebP image: the data, its format and size."""
+    if len(data) > limit:
+        raise ToolError(f"The image is too large to upload (limit {limit} bytes); send a smaller copy.")
     if sha256 and hashlib.sha256(data).hexdigest() != sha256.lower():
         raise ToolError("The image does not match sha256: it was damaged on the way. Nothing was uploaded.")
     try:
@@ -1052,6 +1064,99 @@ def _inline_image(data_base64: str, sha256: Optional[str]) -> tuple[bytes, str, 
             return data, image.format, image.size
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         raise ToolError("The data is not a complete PNG, JPEG or WebP image. Nothing was uploaded.") from None
+
+
+class _UrlRefused(ToolError):
+    """An image_url the server will not fetch."""
+
+
+def _public_address(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast:
+        raise _UrlRefused("image_url must point to a public internet address; local and private networks are refused.")
+    return ip
+
+
+async def _resolve(host: str, port: int) -> list[str]:
+    """All addresses of `host` (a separate function, so tests can replace DNS)."""
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, port, type=0, proto=6)
+    except OSError:
+        raise _UrlRefused(f"image_url: the host {host!r} cannot be resolved.") from None
+    return sorted({info[4][0] for info in infos})
+
+
+def _url_client() -> httpx.AsyncClient:
+    # No proxies from the environment: the request must go to the address that was checked.
+    return httpx.AsyncClient(timeout=URL_UPLOAD_TIMEOUT, follow_redirects=False, trust_env=False)
+
+
+async def _checked_target(url: str) -> tuple[httpx.URL, str]:
+    """Refuse anything but http(s) to a public address; return the URL and the address to connect to."""
+    if len(url) > MAX_URL_CHARS:
+        raise _UrlRefused("image_url is too long.")
+    try:
+        parsed = httpx.URL(url)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        raise _UrlRefused("image_url is not a valid URL.") from None
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        raise _UrlRefused("image_url must be an http:// or https:// address.")
+    if parsed.userinfo:
+        raise _UrlRefused("image_url must not contain a user name or password.")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        addresses = [str(_public_address(parsed.host))]
+    except ValueError:  # a host name, not an IP literal
+        addresses = await _resolve(parsed.host, port)
+        if not addresses:
+            raise _UrlRefused(f"image_url: the host {parsed.host!r} cannot be resolved.")
+        # Every address must be public, so DNS cannot point a public name into the local network.
+        addresses = [str(_public_address(a)) for a in addresses]
+    return parsed, addresses[0]
+
+
+async def _fetch_url_image(url: str) -> bytes:
+    """Download an image from a public http(s) address, following at most a few redirects."""
+    async with _url_client() as client:
+        for _ in range(MAX_URL_REDIRECTS + 1):
+            target, address = await _checked_target(url)
+            # Connect to the checked address itself (no second DNS lookup), with the
+            # original Host header and TLS server name.
+            pinned = target.copy_with(host=address)
+            headers = {"Host": target.netloc.decode("ascii"), "Accept": "image/png, image/jpeg, image/webp"}
+            extensions = {"sni_hostname": target.host} if target.scheme == "https" else {}
+            request = client.build_request("GET", pinned, headers=headers, extensions=extensions)
+            try:
+                response = await client.send(request, stream=True)
+            except httpx.HTTPError:
+                raise ToolError("image_url could not be downloaded (connection failed or timed out).") from None
+            try:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise ToolError("image_url answered with a redirect without a target.")
+                    url = str(target.join(location))
+                    continue
+                if response.status_code != 200:
+                    raise ToolError(f"image_url could not be downloaded (HTTP {response.status_code}).")
+                declared = response.headers.get("content-length", "")
+                if declared.isdecimal() and int(declared) > MAX_URL_UPLOAD_BYTES:
+                    raise ToolError(f"The image is too large to upload (limit {MAX_URL_UPLOAD_BYTES} bytes).")
+                data = bytearray()
+                try:
+                    async for chunk in response.aiter_bytes():
+                        data.extend(chunk)
+                        if len(data) > MAX_URL_UPLOAD_BYTES:
+                            raise ToolError(f"The image is too large to upload (limit {MAX_URL_UPLOAD_BYTES} bytes).")
+                except httpx.HTTPError:
+                    raise ToolError("image_url could not be downloaded (the transfer broke off).") from None
+                return bytes(data)
+            finally:
+                await response.aclose()
+    raise ToolError(f"image_url redirects more than {MAX_URL_REDIRECTS} times.")
 
 
 async def list_models(model_type: str = "main") -> list:
@@ -2282,11 +2387,23 @@ async def upscale_image_tool(
 
 
 async def upload_image_tool(
-    data_base64: Annotated[str, Field(description=f"The image file (PNG, JPEG or WebP, at most {MAX_INLINE_UPLOAD_BYTES} bytes) as base64, without a data: prefix", min_length=1, max_length=MAX_INLINE_UPLOAD_CHARS)],
+    data_base64: Annotated[Optional[str], Field(description=f"The image file (PNG, JPEG or WebP, at most {MAX_INLINE_UPLOAD_BYTES} bytes) as base64, without a data: prefix. Give this or image_url.", min_length=1, max_length=MAX_INLINE_UPLOAD_CHARS)] = None,
+    image_url: Annotated[Optional[str], Field(description=f"Instead of data_base64: a public http(s) address of the image (PNG, JPEG or WebP, at most {MAX_URL_UPLOAD_BYTES} bytes), which the server downloads itself. Local and private network addresses are refused.", min_length=1, max_length=MAX_URL_CHARS)] = None,
     sha256: Annotated[Optional[str], Field(description="SHA-256 of the file in hex (optional, recommended): a file damaged on the way is refused", pattern=r"^[0-9A-Fa-f]{64}$")] = None,
 ) -> list[TextContent | ImageContent]:
-    data, image_format, (width, height) = await asyncio.to_thread(_inline_image, data_base64, sha256)
-    logger.info("Uploading an image sent by the client")
+    if (data_base64 is None) == (image_url is None):
+        raise ToolError("Give exactly one of data_base64 or image_url.")
+    if image_url is not None:
+        if not URL_UPLOAD:
+            raise ToolError("Uploading from image_url is switched off on this server (INVOKEAI_URL_UPLOAD); send data_base64.")
+        downloaded = await _fetch_url_image(image_url)
+        data, image_format, (width, height) = await asyncio.to_thread(
+            _checked_image, downloaded, sha256, MAX_URL_UPLOAD_BYTES,
+        )
+        logger.info("Uploading an image downloaded from a public URL")
+    else:
+        data, image_format, (width, height) = await asyncio.to_thread(_inline_image, data_base64, sha256)
+        logger.info("Uploading an image sent by the client")
     image_name = await _upload(INLINE_UPLOAD_TYPES[image_format][0], data, INLINE_UPLOAD_TYPES[image_format][1])
     return [
         TextContent(
@@ -2403,8 +2520,9 @@ if not READ_ONLY:
     )(upscale_image_tool)
     _published_tool(
         name="upload_image", title="Upload Image",
-        description="Upload an image from the client to InvokeAI and return its image_name, to be used as image_path of generate_video, img2img or upscale_image. "
-        "For a file that is not on the server's disk. Creates a new image; each call uploads another copy.",
+        description="Upload an image to InvokeAI and return its image_name, to be used as image_path of generate_video, img2img or upscale_image. "
+        "For a file that is not on the server's disk: send it as data_base64, or give a public image_url the server downloads itself "
+        "(better for a large file or one you cannot write out in the call). Creates a new image; each call uploads another copy.",
         annotations=CREATE_ANNOTATIONS,
     )(upload_image_tool)
 

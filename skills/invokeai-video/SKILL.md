@@ -45,10 +45,11 @@ Render spouští nástroj `generate_video`. Video má nejvýš 81 snímků (asi 
 - **`image_name`** z předchozího `generate_image` / `img2img`, nebo obrázku
   nahraného ve webovém rozhraní InvokeAI,
 - **cestu k souboru na serveru, kde běží MCP server.** U serveru za mcprack
-  to není počítač uživatele. Soubor z jeho disku pošli přes `upload_image`
-  (`data_base64`, nejvýš 2 MiB, pošli zmenšenou kopii) a použij vrácené
-  `image_name`. Když server ten nástroj nemá nebo se k obsahu souboru nedostaneš,
-  požádej uživatele, ať obrázek nahraje do InvokeAI a `image_name` pošle.
+  to není počítač uživatele. Obrázek odjinud nahraj přes `upload_image` a použij
+  vrácené `image_name`: má-li veřejný odkaz, dej ho do `image_url` (server si ho
+  stáhne sám, nejvýš 20 MiB), jinak pošli zmenšenou kopii v `data_base64`
+  (nejvýš 2 MiB). Když nejde ani jedno, požádej uživatele, ať obrázek nahraje
+  do InvokeAI a `image_name` pošle.
 
 Obrázek vyrob v poměru stran videa: k 832×480 např. 1216×704 nebo 1344×768,
 na výšku 704×1216 nebo 768×1344.

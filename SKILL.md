@@ -14,7 +14,7 @@ Uses the tools of `mcp-server-invokeai` (InvokeAI REST API, default `http://127.
 3. Results return an `image_name` that can be passed as `image_path` to `img2img`/`upscale_image` to chain steps.
 - To follow the layout, edges or pose of a picture, pass `controlnets` to `generate_image`/`img2img`: `preprocess` `depth` keeps a scene (e.g. between video keyframes), `canny` follows a sketch, `openpose` copies a person's pose. The ControlNet must match the main model's base and the preprocessing.
 - `generate_video` animates a start image; it only queues the job (many minutes), so collect it later with `get_generation_result` and never queue it twice.
-- `upload_image` sends a small image from the client (base64, with `sha256`) and returns its `image_name`; use it when the file is not on the server's disk.
+- `upload_image` returns an `image_name` for a file that is not on the server's disk: give `image_url` (a public http(s) link the server downloads itself, up to 20 MiB) or, for a small image, `data_base64` with `sha256`.
 4. If a generation answers that it is still running, call `get_generation_result` with the returned `batch_id` (repeat while pending); do not start a new generation. A finished video shows a preview; do not ask for `include_media="inline"` unless the whole file is needed, and read the `invokeai://` resource to get the file.
 5. `get_queue_status` if a job seems stuck.
 
