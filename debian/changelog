@@ -3,6 +3,7 @@ mcp-server-invokeai (1.0.2-1) UNRELEASED; urgency=medium
   * ControlNet (up to 3, with InvokeAI preprocessors) in generate_image and
     img2img.
   * Report the current step and an estimated time left of a running video.
+  * get_generation_result: attach the intermediate frame of a running job.
   * Publish only MP4 videos, reuse a download link only for the same account
     and cap the share directory at 2 GiB.
   * Optional temporary download links for finished videos

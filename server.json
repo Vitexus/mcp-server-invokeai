@@ -200,7 +200,7 @@
           },
           {
             "name": "get_generation_result",
-            "description": "Wait for and fetch the result of a video queued by generate_video, or of an image that generate_image, img2img or upscale_image reported as still running. Pass the batch_id they returned; repeat the call while it is still pending. One call waits at most 25 s. A finished video comes with a preview picture and a resource link; see include_media.",
+            "description": "Wait for and fetch the result of a video queued by generate_video, or of an image that generate_image, img2img or upscale_image reported as still running. Pass the batch_id they returned; repeat the call while it is still pending. One call waits at most 25 s. A finished video comes with a preview picture and a resource link; see include_media. A running job may come with an unfinished intermediate frame of its current step (not with include_media=\"none\").",
             "title": "Get Generation Result",
             "annotations": {
               "destructiveHint": false,

@@ -764,12 +764,14 @@ async def _batch_failure(batch_id: str, queue_id: str) -> str:
 class GenerationPending(Exception):
     """The batch is still running in InvokeAI when the wait budget ran out."""
 
-    def __init__(self, batch_id: str, elapsed: float, status: dict | None = None, details: str = ""):
+    def __init__(self, batch_id: str, elapsed: float, status: dict | None = None, details: str = "",
+                 preview: Optional[str] = None):
         super().__init__(f"Batch {batch_id} still running after {elapsed:g} s")
         self.batch_id = batch_id
         self.elapsed = elapsed
         self.status = status or {}
         self.details = details
+        self.preview = preview  # InvokeAI's data: URL of the current step, not yet checked
 
 
 def _pending_result(exc: GenerationPending, note: str = "") -> list[TextContent | ImageContent]:
@@ -807,14 +809,59 @@ def _progress_context():
     return None if token is None else context
 
 
-async def _denoising_step(batch_id: str, queue_id: str) -> str:
-    """What InvokeAI is doing on this batch right now, or "" when it does not say."""
+# A step preview is usually 1/8 of the result per side; smaller ones are enlarged to this.
+STEP_PREVIEW_SIDE = 512
+STEP_PREVIEW_PREFIXES = tuple(f"data:image/{kind};base64," for kind in ("jpeg", "png", "webp"))
+
+
+def _step_preview(data_url: Any) -> Optional[bytes]:
+    """InvokeAI's preview of the current step as a checked JPEG, or None if it cannot be used."""
+    try:
+        if not isinstance(data_url, str) or not data_url.startswith(STEP_PREVIEW_PREFIXES):
+            return None
+        encoded = data_url.partition(",")[2]
+        if len(encoded) > MAX_INLINE_UPLOAD_CHARS:
+            return None
+        data, _, size = _inline_image(encoded, None)
+        if max(size) < STEP_PREVIEW_SIDE:
+            scale = STEP_PREVIEW_SIDE / max(size)
+            with Image.open(io.BytesIO(data)) as image:
+                larger = image.convert("RGBA").resize(
+                    (max(1, round(size[0] * scale)), max(1, round(size[1] * scale))), Image.Resampling.LANCZOS,
+                )
+            buffer = io.BytesIO()
+            larger.save(buffer, "PNG")
+            data = buffer.getvalue()
+        return _preview(data)
+    except Exception as exc:  # a preview must never break the answer
+        logger.warning("Cannot use the preview of the current step (%s)", type(exc).__name__)
+        return None
+
+
+async def _with_step_preview(answer: list, data_url: str) -> list:
+    """The pending answer with the current step's picture, or unchanged when there is none to add."""
+    jpeg = await asyncio.to_thread(_step_preview, data_url)
+    if jpeg is None:
+        return answer
+    note = (
+        "\n\nThe attached picture is an unfinished intermediate frame of the current step (for a video, "
+        "a frame from its middle), not the result."
+    )
+    content = [TextContent(type="text", text=answer[0].text + note), _jpeg_content(jpeg)]
+    return content if _response_bytes(content) <= MAX_TOOL_RESPONSE_BYTES else answer
+
+
+async def _denoising_step(batch_id: str, queue_id: str) -> tuple[str, Optional[str]]:
+    """What InvokeAI is doing on this batch right now and the preview picture it has of it.
+
+    ("", None) when it does not say. The preview is a data: URL for _step_preview.
+    """
     try:
         item_id = _ITEM_IDS.get(batch_id)
         if item_id is None:
             item = await _batch_item(batch_id, queue_id)
             if item is None:
-                return ""
+                return "", None
             _remember_item(batch_id, [item.get("item_id")])
             item_id = item.get("item_id")
         previews = (await _request("GET", f"/api/v1/queue/{queue_id}/previews", timeout=5)).json()
@@ -822,10 +869,12 @@ async def _denoising_step(batch_id: str, queue_id: str) -> str:
             if preview.get("item_id") == item_id:
                 percentage = preview.get("percentage")
                 done = f" {percentage:.0%}" if isinstance(percentage, (int, float)) else ""
-                return f"{str(preview.get('message', ''))[:100]}{done}"
+                image = preview.get("image")
+                data_url = image.get("dataURL") if isinstance(image, dict) else None
+                return f"{str(preview.get('message', ''))[:100]}{done}", data_url
     except (ToolError, ValueError, TypeError, AttributeError):
         pass
-    return ""
+    return "", None
 
 
 async def _queue_item(queue_id: str, item_id: Any) -> tuple[dict, Optional[str]]:
@@ -853,15 +902,16 @@ async def _finished_videos(queue_id: str) -> list[tuple[float, float]]:
     return history
 
 
-async def _pending_details(batch_id: str, queue_id: str) -> str:
-    """Current step and time estimate of a running batch; "" for whatever cannot be read."""
+async def _pending_details(batch_id: str, queue_id: str) -> tuple[str, Optional[str]]:
+    """Current step, time estimate and step preview of a running batch; empty for whatever cannot be read."""
     text = ""
+    preview = None
     try:
         item_id = _ITEM_IDS.get(batch_id)
         if item_id is None:
             found = await _batch_item(batch_id, queue_id)
             if found is None:
-                return ""
+                return "", None
             item_id = found.get("item_id")
             _remember_item(batch_id, [item_id])
         item, date = await _queue_item(queue_id, item_id)
@@ -871,7 +921,7 @@ async def _pending_details(batch_id: str, queue_id: str) -> str:
             if started:
                 ran = max(0.0, (estimate.server_now(date) - started).total_seconds())
                 text += f"\nRunning for {estimate.human(ran)}."
-            step = await _denoising_step(batch_id, queue_id)
+            step, preview = await _denoising_step(batch_id, queue_id)
             if step:
                 text += f"\nCurrent step: {step} (of this step only, not of the whole job)."
         elif item.get("status") == "pending":
@@ -889,7 +939,7 @@ async def _pending_details(batch_id: str, queue_id: str) -> str:
                          f"(rough, from {len(history)} finished video(s)).")
     except (ToolError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         pass  # an estimate must never break the answer
-    return text
+    return text, preview
 
 
 async def wait_for_completion(batch_id: str, queue_id: str = DEFAULT_QUEUE_ID, timeout: float | None = None) -> dict:
@@ -967,15 +1017,15 @@ async def wait_for_completion(batch_id: str, queue_id: str = DEFAULT_QUEUE_ID, t
         elapsed = loop.time() - start_time
         if elapsed + POLL_SECONDS > timeout:
             try:
-                details = await asyncio.wait_for(_pending_details(batch_id, queue_id), PENDING_DETAILS_SECONDS)
+                details, preview = await asyncio.wait_for(_pending_details(batch_id, queue_id), PENDING_DETAILS_SECONDS)
             except asyncio.TimeoutError:
-                details = ""
-            raise GenerationPending(batch_id, round(elapsed), status_data, details)
+                details, preview = "", None
+            raise GenerationPending(batch_id, round(elapsed), status_data, details, preview)
 
         if context is not None and (reported is None or loop.time() - reported >= PROGRESS_SECONDS):
             reported = loop.time()
             state = "running" if status_data.get("in_progress") else "queued"
-            step = await _denoising_step(batch_id, queue_id) if state == "running" else ""
+            step = (await _denoising_step(batch_id, queue_id))[0] if state == "running" else ""
             await context.report_progress(
                 elapsed, timeout, f"Batch {batch_id} {state}{f': {step}' if step else ''}, waited {elapsed:.0f} s",
             )
@@ -2212,7 +2262,8 @@ async def list_models_tool(
         "Wait for and fetch the result of a video queued by generate_video, or of an image that generate_image, "
         "img2img or upscale_image reported as still running. Pass the batch_id they returned; repeat the call while it is still pending. "
         f"One call waits at most {MAX_WAIT_SECONDS:g} s. A finished video comes with a preview picture and a "
-        "resource link; see include_media."
+        "resource link; see include_media. A running job may come with an unfinished intermediate frame of its "
+        'current step (not with include_media="none").'
     ),
     annotations=READ_ONLY_ANNOTATIONS,
     output_schema=None,  # never had one; content blocks only, so that clients show the preview
@@ -2228,11 +2279,21 @@ async def get_generation_result(
     )] = int(MAX_WAIT_SECONDS),
     include_media: IncludeMedia = "preview",
 ) -> list:
+    return await _generation_result(batch_id, wait_seconds, include_media, step_frame=True)
+
+
+async def _generation_result(
+    batch_id: str, wait_seconds: int, include_media: str = "preview", step_frame: bool = False,
+) -> list:
+    """get_generation_result, also used by a repeated image tool call, which never adds a step frame."""
     # Only the 50 newest queue items are searched for the output image, so fetch results soon after completion.
     try:
         completed = await wait_for_completion(batch_id, timeout=wait_seconds)
     except GenerationPending as pending:
-        return _pending_result(pending)
+        answer = _pending_result(pending)
+        if step_frame and include_media != "none" and pending.preview:
+            answer = await _with_step_preview(answer, pending.preview)
+        return answer
     for output in completed.get("result", {}).get("outputs", {}).values():
         if output.get("type") == "video_output":
             return await _video_result(batch_id, output, include_media)
@@ -2273,7 +2334,7 @@ async def generate_image(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("generate_image", idempotency_key)
     if existing:
-        return await get_generation_result(existing, int(MAX_WAIT_SECONDS))
+        return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Generating an image")
     control = {}
     if controlnets:
@@ -2324,7 +2385,7 @@ async def img2img(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("img2img", idempotency_key)
     if existing:
-        return await get_generation_result(existing, int(MAX_WAIT_SECONDS))
+        return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Transforming an image")
     checked = []
     if controlnets:
@@ -2365,7 +2426,7 @@ async def upscale_image_tool(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("upscale_image", idempotency_key)
     if existing:
-        return await get_generation_result(existing, int(MAX_WAIT_SECONDS))
+        return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Upscaling an image")
     image_name = await _resolve_image(image_path)
     try:

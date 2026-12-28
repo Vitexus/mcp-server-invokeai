@@ -40,7 +40,7 @@ def _wire(monkeypatch, items):
 
 
 def _details():
-    return asyncio.run(mod._pending_details("b1", "default"))
+    return asyncio.run(mod._pending_details("b1", "default"))[0]
 
 
 def test_step_running_time_and_estimate(monkeypatch):
