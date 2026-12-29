@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choice and publishing a video to Mastodon.
 
 ### Added
+- `get_generation_result` adds the latest intermediate frame to the answer about a
+  running job, when InvokeAI has a preview of it (not with `include_media="none"`).
 - `upload_image`: send an image (base64, optional `sha256`) from the client and get its
   `image_name` for `generate_video`, `img2img` and `upscale_image`.
 - `upload_image` `image_url`: the server downloads an image (up to 20 MiB) from a public

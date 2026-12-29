@@ -96,6 +96,9 @@ renderu může zpomalit. Před delším záběrem udělej 2s zkoušku se stejný
   25 %. Desítky minut na stejné hodnotě ani `taking longer than usual`
   neznamenají zaseknutí. Že se počítá, ověř přes `get_queue_status`
   (`in_progress: 1`).
+- K odpovědi o běžící úloze může být přiložený mezisnímek (prostředek videa).
+  Je nedokončený a zašuměný: nevydávej ho za výsledek. Když už teď ukazuje
+  zjevně jiný obraz než zadání, řekni to uživateli.
 
 ## Opakování a chyby
 

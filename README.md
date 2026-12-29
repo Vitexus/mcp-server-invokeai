@@ -470,6 +470,10 @@ For an image, `preview` and `inline` both return the usual downscaled image and
 a `resource_link`; `none` returns text only. `generate_image`, `img2img` and
 `upscale_image` always return the image and the link.
 
+While a job is still running, `get_generation_result` with `preview` or `inline`
+may add an intermediate frame, see
+[Progress of a running job](#progress-of-a-running-job).
+
 **Video preview.** With `ffmpeg` installed (Debian: `Recommends`) it is a 2×2
 grid of frames from the start to the end of the video, so movement is visible.
 Without it the server falls back to InvokeAI's thumbnail, a single frame, and
@@ -515,6 +519,15 @@ running and the percentage of InvokeAI's **current step** (not of the whole job)
 For videos it adds a rough time left, taken from up to five videos finished
 earlier on the same InvokeAI and scaled by size, length and steps. Without any
 such video, or when the job already takes longer, it says the time is unknown.
+
+`get_generation_result` also attaches InvokeAI's latest **preview of the current
+step** as a picture, unless `include_media` is `none`. It is an unfinished
+intermediate frame, not the result: rough and noisy in the first steps, and for
+a Wan video a single frame from its middle. InvokeAI usually makes it at 1/8 of
+the result's size; the server enlarges it to 512 px. There is none before the
+first step is done, after denoising (decoding, encoding the MP4), or when the
+preview cannot be read; the answer is then text only. The other tools answer
+with text only while a job is running.
 
 ### Download links
 
