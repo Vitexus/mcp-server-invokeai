@@ -6,11 +6,25 @@ from statistics import median
 from typing import Any, Optional
 
 
+VIDEO_DENOISERS = ("wan_video_denoise", "ltx2_denoise")
+
+
+def video_kind(item: dict) -> Optional[str]:
+    """Node type of the item's video denoising, else None."""
+    try:
+        for node in item["session"]["graph"]["nodes"].values():
+            if node.get("type") in VIDEO_DENOISERS:
+                return node["type"]
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def video_work(item: dict) -> Optional[float]:
     """Width x height x frames x steps of the item's video denoising node, else None."""
     try:
         for node in item["session"]["graph"]["nodes"].values():
-            if node.get("type") == "wan_video_denoise":
+            if node.get("type") in VIDEO_DENOISERS:
                 work = float(node["width"]) * node["height"] * node["num_frames"] * node["steps"]
                 return work if work > 0 else None
     except (KeyError, TypeError, AttributeError, ValueError):

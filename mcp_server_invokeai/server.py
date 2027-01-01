@@ -72,6 +72,8 @@ REQUEST_TIMEOUT = _positive_seconds(
 GENERATION_TIMEOUT = _positive_seconds(
     "INVOKEAI_GENERATION_TIMEOUT", os.environ.get("INVOKEAI_GENERATION_TIMEOUT"), 240.0,
 )
+LTX_STEPS = 8  # length of InvokeAI's distilled LTX-2 schedule
+
 # How long one tool call may wait. Proxies and clients between the caller and this
 # server cut silent requests off at limits the server cannot know, so stay short.
 MAX_WAIT_SECONDS = _positive_seconds(
@@ -882,7 +884,7 @@ async def _queue_item(queue_id: str, item_id: Any) -> tuple[dict, Optional[str]]
     return response.json(), response.headers.get("date")
 
 
-async def _finished_videos(queue_id: str) -> list[tuple[float, float]]:
+async def _finished_videos(queue_id: str, kind: Optional[str]) -> list[tuple[float, float]]:
     """(work, seconds) of up to 5 recently finished videos, looking at no more than 10 items."""
     listed = (await _request(
         "GET", f"/api/v1/queue/{queue_id}/item_ids", params={"order_dir": "DESC", "limit": 50}, timeout=5,
@@ -895,7 +897,7 @@ async def _finished_videos(queue_id: str) -> list[tuple[float, float]]:
     for summary in sorted(finished, key=lambda s: s.get("item_id", 0), reverse=True)[:10]:
         item, _ = await _queue_item(queue_id, summary["item_id"])
         work = estimate.video_work(item)
-        if work:
+        if work and estimate.video_kind(item) == kind:  # models differ too much to be compared
             history.append((work, estimate.duration(summary)))
             if len(history) == 5:
                 break
@@ -928,7 +930,7 @@ async def _pending_details(batch_id: str, queue_id: str) -> tuple[str, Optional[
             text += "\nNot started yet; the estimate does not include the jobs queued ahead of it."
         work = estimate.video_work(item)
         if work:
-            history = await _finished_videos(queue_id)
+            history = await _finished_videos(queue_id, estimate.video_kind(item))
             expected = estimate.expected_seconds(work, history)
             if expected is None:
                 text += "\nTime left: unknown, there is no finished video to compare with."
@@ -2183,6 +2185,74 @@ async def _wan_model(model_type: str, expert: Optional[str] = None) -> dict:
     raise ToolError(f"InvokeAI has no Wan 2.2 image-to-video model for: {role}.")
 
 
+def _linked_graph(nodes: dict, links: tuple) -> dict:
+    """An InvokeAI graph whose only kept output is the save_video node."""
+    for node_id, node in nodes.items():
+        node["id"] = node_id
+        node["is_intermediate"] = node_id != "save_video"
+    return {
+        "id": str(uuid.uuid4()),
+        "nodes": nodes,
+        "edges": [
+            {"source": {"node_id": a, "field": b}, "destination": {"node_id": c, "field": d}}
+            for a, b, c, d in links
+        ],
+    }
+
+
+async def _ltx_model(model_type: str, role: str, **wanted: str) -> dict:
+    """Find the installed LTX-2.x component for one input of the model loader."""
+    for model in await list_models(model_type):
+        if model.get("base") == "ltx-2" and all(model.get(k) == v for k, v in wanted.items()):
+            return {k: model[k] for k in ("key", "hash", "name", "base", "type")}
+    raise ToolError(f"InvokeAI has no LTX-2 {role}.")
+
+
+async def create_ltx_video_graph(
+    image_name: str, last_image_name: Optional[str], prompt: str, width: int, height: int,
+    num_frames: int, seed: int, fps: int,
+) -> dict:
+    """LTX-2.5 distilled video with sound, held to the first and optionally the last frame."""
+    size = {"width": width, "height": height}
+    nodes = {
+        "load": {
+            "type": "ltx2_model_loader",
+            "model": await _ltx_model("main", "distilled transformer", variant="ltx2_distilled"),
+            "component_source": await _ltx_model("main", "components folder", format="diffusers"),
+            "text_encoder_model": await _ltx_model("gemma4_encoder", "Gemma text encoder"),
+        },
+        "prompt": {"type": "ltx2_text_encoder", "prompt": prompt, "encode_negative": False},
+        "first": {"type": "ltx2_image_conditioning", "image": {"image_name": image_name}, "frame_index": 0, **size},
+        # the distilled schedule has its own fixed number of steps
+        "denoise": {
+            "type": "ltx2_denoise", "num_frames": num_frames, "fps": fps, "seed": seed,
+            "schedule": "distilled", "steps": LTX_STEPS, **size,
+        },
+        "save_video": {"type": "ltx2_latents_to_video", "fps": fps},
+    }
+    links = [
+        ("load", "text_encoder", "prompt", "text_encoder"),
+        ("load", "vae", "first", "vae"),
+        ("load", "transformer", "denoise", "transformer"),
+        ("prompt", "conditioning", "denoise", "positive_conditioning"),
+        ("first", "video_conditioning", "denoise", "video_conditioning"),
+        ("denoise", "video_latents", "save_video", "video_latents"),
+        ("denoise", "audio_latents", "save_video", "audio_latents"),
+        ("load", "vae", "save_video", "vae"),
+        ("load", "audio_vae", "save_video", "audio_vae"),
+        ("load", "vocoder", "save_video", "vocoder"),
+    ]
+    if last_image_name:
+        nodes["last"] = {
+            "type": "ltx2_image_conditioning", "image": {"image_name": last_image_name}, "frame_index": -1, **size,
+        }
+        links += [
+            ("load", "vae", "last", "vae"),
+            ("last", "video_conditioning", "denoise", "keyframe_conditioning"),
+        ]
+    return _linked_graph(nodes, tuple(links))
+
+
 async def create_video_graph(
     image_name: str, prompt: str, width: int, height: int, num_frames: int,
     steps: int, seed: int, fps: int,
@@ -2209,9 +2279,6 @@ async def create_video_graph(
         },
         "save_video": {"type": "wan_l2v", "fps": fps},
     }
-    for node_id, node in nodes.items():
-        node["id"] = node_id
-        node["is_intermediate"] = node_id != "save_video"
     links = (
         ("load", "transformer", "lora_high", "transformer"),
         ("lora_high", "transformer", "lora_low", "transformer"),
@@ -2223,38 +2290,45 @@ async def create_video_graph(
         ("denoise", "latents", "save_video", "latents"),
         ("load", "vae", "save_video", "vae"),
     )
-    return {
-        "id": str(uuid.uuid4()),
-        "nodes": nodes,
-        "edges": [
-            {"source": {"node_id": a, "field": b}, "destination": {"node_id": c, "field": d}}
-            for a, b, c, d in links
-        ],
-    }
+    return _linked_graph(nodes, links)
 
 
 async def generate_video(
     image_path: Annotated[str, Field(description="image_name of a previous generation, or a path to the first frame on the server", min_length=1, max_length=4096)],
     prompt: Annotated[str, Field(description="What should move and how", min_length=1, max_length=10000)],
-    width: Annotated[int, Field(description="Video width in pixels", ge=256, le=1280, multiple_of=16)] = 832,
-    height: Annotated[int, Field(description="Video height in pixels", ge=256, le=1280, multiple_of=16)] = 480,
-    num_frames: Annotated[int, Field(description="Frame count, 4n+1 (33 = about 2 s at 16 fps)", ge=5, le=81)] = 33,
-    fps: Annotated[int, Field(description="Frames per second", ge=8, le=30)] = 16,
-    steps: Annotated[int, Field(description="Denoising steps (the installed LoRA is made for 4)", ge=2, le=20)] = 4,
+    width: Annotated[int, Field(description="Video width in pixels (a multiple of 32 for ltx-2.5)", ge=256, le=1280, multiple_of=16)] = 832,
+    height: Annotated[int, Field(description="Video height in pixels (a multiple of 32 for ltx-2.5)", ge=256, le=1280, multiple_of=16)] = 480,
+    num_frames: Annotated[int, Field(description="Frame count: 4n+1 up to 81 for wan-2.2, 8n+1 up to 121 for ltx-2.5", ge=5, le=121)] = 33,
+    fps: Annotated[Optional[int], Field(description="Frames per second; default 16 for wan-2.2, 24 for ltx-2.5", ge=8, le=30)] = None,
+    steps: Annotated[int, Field(description="Denoising steps of wan-2.2 (its LoRA is made for 4); ltx-2.5 always uses 8", ge=2, le=20)] = 4,
     seed: Annotated[Optional[int], Field(description="Random seed for reproducibility (optional)", ge=0, le=4294967295)] = None,
     idempotency_key: IdempotencyKey = None,
     include_media: IncludeMedia = "preview",
+    model: Annotated[Optional[Literal["wan-2.2", "ltx-2.5"]], Field(description="Video model; default wan-2.2, or ltx-2.5 when last_image_path is given. ltx-2.5 also makes sound")] = None,
+    last_image_path: Annotated[Optional[str], Field(description="Last frame, like image_path (ltx-2.5 only)", min_length=1, max_length=4096)] = None,
 ) -> str | list:
     existing = await _lookup("generate_video", idempotency_key)
     if existing:
         return await _existing_video(existing, include_media)
-    if (num_frames - 1) % 4:
-        raise ToolError("num_frames must be 4n+1, for example 17, 33, 49, 65 or 81.")
+    model = model or ("ltx-2.5" if last_image_path else "wan-2.2")
+    if model == "ltx-2.5":
+        if (num_frames - 1) % 8:
+            raise ToolError("num_frames must be 8n+1 for ltx-2.5, for example 25, 49, 73, 97 or 121.")
+        if width % 32 or height % 32:
+            raise ToolError("width and height must be multiples of 32 for ltx-2.5.")
+    else:
+        if last_image_path:
+            raise ToolError('wan-2.2 takes no last frame; use model="ltx-2.5".')
+        if (num_frames - 1) % 4 or num_frames > 81:
+            raise ToolError("num_frames must be 4n+1, for example 17, 33, 49, 65 or 81.")
     logger.info("Queuing a video")
-    graph = await create_video_graph(
-        await _resolve_image(image_path), prompt, width, height, num_frames, steps,
-        random.randrange(2**32) if seed is None else seed, fps,
-    )
+    seed = random.randrange(2**32) if seed is None else seed
+    first = await _resolve_image(image_path)
+    if model == "ltx-2.5":
+        last = await _resolve_image(last_image_path) if last_image_path else None
+        graph = await create_ltx_video_graph(first, last, prompt, width, height, num_frames, seed, fps or 24)
+    else:
+        graph = await create_video_graph(first, prompt, width, height, num_frames, steps, seed, fps or 16)
     batch_id = await enqueue_graph(graph, "generate_video", idempotency_key)
     return (
         f"Video generation queued. It usually takes many minutes.\n\nBatch ID: {batch_id}\n\n"
@@ -2651,7 +2725,7 @@ _WAIT_NOTE = (
 if not READ_ONLY:
     _published_tool(
         name="generate_video", title="Generate Video",
-        description="Queue a short video that animates a start image (Wan 2.2 image-to-video). Returns a batch ID at once; fetch the result later with get_generation_result. "
+        description="Queue a short video that animates a start image: Wan 2.2 image-to-video, or LTX-2.5 with sound, which can also be given the last frame. Returns a batch ID at once; fetch the result later with get_generation_result. "
         "To retry a call safely, pass the same idempotency_key: it queues nothing twice and returns the batch with its state.",
         annotations=CREATE_ANNOTATIONS,
     )(generate_video)

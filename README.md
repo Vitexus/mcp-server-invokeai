@@ -21,7 +21,7 @@ This MCP server provides a seamless bridge between Claude Code and your local In
 - **Flexible Model Support**: Compatible with Stable Diffusion 1.5, SDXL, and custom fine-tuned models
 - **Comprehensive Parameter Control**: Fine-tune generation with width, height, steps, CFG scale, schedulers, and seeds
 - **Queue Management**: Monitor and track InvokeAI processing status
-- **Image-to-Video**: Animate a start image with Wan 2.2 (`generate_video`, fetched with `get_generation_result`)
+- **Image-to-Video**: Animate a start image with Wan 2.2, or with LTX-2.5 with sound and an optional last frame (`generate_video`, fetched with `get_generation_result`)
 - **Results for remote clients**: Image previews, a 2×2 frame grid for videos, `invokeai://` resources and optional temporary download links, so a client outside InvokeAI's network still gets the result
 - **Safe waiting and retries**: Short, bounded waits with progress notifications and `idempotency_key`, so a lost answer never queues a job twice
 
@@ -244,17 +244,21 @@ With the optional `sha256` a file damaged on the way is refused.
 
 #### `generate_video`
 
-Queue a short video that animates a start image (Wan 2.2 A14B image-to-video) and
-return its `batch_id` at once; fetch the result with `get_generation_result`.
+Queue a short video that animates a start image and return its `batch_id` at once;
+fetch the result with `get_generation_result`. Two models: Wan 2.2 A14B
+image-to-video (silent, first frame only) and LTX-2.5 distilled (with sound,
+optionally first and last frame).
 
 **Parameters:**
 
 - `image_path` (string, required): `image_name` of an image in InvokeAI, or a file on the server
 - `prompt` (string, required): The movement to animate
-- `width` / `height` (integer, optional, default 832 / 480): Video size, 256-1280 px, multiples of 16
-- `num_frames` (integer, optional, default 33): Frame count, `4n+1` (33 ≈ 2 s at 16 fps), 5-81
-- `fps` (integer, optional, default 16): Frames per second, 8-30
-- `steps` (integer, optional, default 4): Denoising steps; the installed LoRAs are made for 4
+- `model` (optional): `wan-2.2` or `ltx-2.5`; default `wan-2.2`, or `ltx-2.5` when `last_image_path` is given
+- `last_image_path` (string, optional): Last frame, given like `image_path`; `ltx-2.5` only
+- `width` / `height` (integer, optional, default 832 / 480): Video size, 256-1280 px, multiples of 16 (32 for `ltx-2.5`)
+- `num_frames` (integer, optional, default 33): Wan `4n+1`, 5-81; LTX `8n+1`, 9-121
+- `fps` (integer, optional): 8-30; default 16 for Wan, 24 for LTX
+- `steps` (integer, optional, default 4): Wan only (its LoRAs are made for 4); LTX always runs 8
 - `seed` (integer, optional): Random seed for reproducibility
 - `idempotency_key` (string, optional): See [Waiting, progress and safe retries](#waiting-progress-and-safe-retries)
 - `include_media` (optional): Used only when a repeated `idempotency_key` finds the video finished; see [Getting the results to the client](#getting-the-results-to-the-client)
@@ -265,6 +269,12 @@ wink with one eye came out as both eyes narrowing.
 InvokeAI needs the Wan 2.2 I2V high and low noise models, both step-distilled
 LoRAs, the Wan VAE and the UMT5 encoder. The returned video URL requires an
 InvokeAI sign-in.
+
+For LTX-2.5 it needs the distilled transformer, the components folder (VAEs,
+vocoder, connectors) and the Gemma-4 12B encoder. Measured on a 16 GB
+RX 6800 XT with GGUF Q4 models: 576x576, 49 frames, first and last frame, about
+4.5 minutes. Larger and longer videos have not been measured. First and last
+frames that differ a lot tend to give a jump cut instead of a smooth motion.
 
 #### `generate_image`
 

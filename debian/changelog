@@ -2,6 +2,8 @@ mcp-server-invokeai (1.0.2-1) UNRELEASED; urgency=medium
 
   * ControlNet (up to 3, with InvokeAI preprocessors) in generate_image and
     img2img.
+  * LTX-2.5 video with sound and an optional last frame (last_image_path) in
+    generate_video.
   * IP-Adapter reference pictures (up to 3) in generate_image and img2img,
     ip_adapter type in list_models.
   * Report the current step and an estimated time left of a running video.

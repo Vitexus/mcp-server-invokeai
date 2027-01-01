@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choice and publishing a video to Mastodon.
 
 ### Added
+- `generate_video`: LTX-2.5 (`model="ltx-2.5"`) with sound and an optional last frame
+  (`last_image_path`, which selects the model by itself). `fps` now defaults by model
+  (16 for Wan 2.2, 24 for LTX-2.5).
 - `ip_adapters` in `generate_image` and `img2img` (up to 3 reference pictures, e.g. a
   face) and `ip_adapter` in `list_models`.
 - `get_generation_result` adds the latest intermediate frame to the answer about a
