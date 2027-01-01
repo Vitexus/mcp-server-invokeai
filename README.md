@@ -654,6 +654,14 @@ in the content blocks. `get_generation_result` never had a schema and has none.
 New fields may only be optional. `tests/data/published_output_schemas.json` holds
 what releases published; add to it, never change an entry.
 
+## Usage reporting
+
+A tool result that concerns a generation carries
+`_meta["com.vitexsoftware/usage"]`: `job` (batch ID), `queued` (this caller
+queued it), `state` (`pending` or `done`), `kind` (`image` or `video`) and, once
+done, `seconds` (run time of the InvokeAI queue item). A gateway such as mcprack
+uses it to bill generation by GPU time.
+
 ## Model Requirements
 
 ### VRAM Requirements

@@ -19,6 +19,7 @@ import uuid
 import random
 import re
 import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import quote, urljoin, urlsplit
@@ -27,6 +28,7 @@ import httpx
 from PIL import Image
 from fastmcp import FastMCP
 from fastmcp.exceptions import ResourceError, ToolError
+from fastmcp.server.middleware import Middleware
 from fastmcp.resources import ResourceContent, ResourceResult
 from fastmcp.tools import ToolResult
 from fastmcp.server.dependencies import get_context
@@ -142,6 +144,34 @@ IDENTIFIER_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"
 
 # Initialize MCP server
 mcp = FastMCP("invokeai", mask_error_details=True)
+
+# What the call cost, for a gateway that bills for generation (mcprack): the tool
+# result's _meta[USAGE_META] = {job, queued, state, kind, seconds}.
+USAGE_META = "com.vitexsoftware/usage"
+_USAGE: ContextVar[Optional[dict]] = ContextVar("invokeai_usage", default=None)
+
+
+def _note_usage(batch_id: str, **fields: Any) -> None:
+    usage = _USAGE.get()
+    if usage is not None:
+        usage.setdefault("state", "pending")
+        usage.update(job=batch_id, **fields)
+
+
+class _UsageMeta(Middleware):
+    async def on_call_tool(self, context, call_next):
+        usage: dict = {}
+        token = _USAGE.set(usage)
+        try:
+            result = await call_next(context)
+        finally:
+            _USAGE.reset(token)
+        if usage:
+            result.meta = {**(result.meta or {}), USAGE_META: usage}
+        return result
+
+
+mcp.add_middleware(_UsageMeta())
 
 READ_ONLY_ANNOTATIONS = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 CREATE_ANNOTATIONS = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
@@ -742,12 +772,16 @@ async def _batch_output(batch_id: str, queue_id: str = DEFAULT_QUEUE_ID) -> Opti
     if item is None:
         return None
     session = item.get("session", {})
+    seconds = estimate.duration(item)
     prepared = session.get("source_prepared_mapping", {})
     results = session.get("results", {})
     for source_id, output_type in (("save_image", "image_output"), ("save_video", "video_output")):
         for node_id in prepared.get(source_id, []):
             output = results.get(node_id, {})
             if output.get("type") == output_type:
+                if seconds is not None:
+                    _note_usage(batch_id, state="done", seconds=seconds,
+                                kind=output_type.removesuffix("_output"))
                 note = _conditioning_note(session.get("graph") or {})
                 return {**output, "conditioning_note": note} if note else output
     return None
@@ -1959,6 +1993,7 @@ async def upscale_image(image_name: str, model_key: Optional[str] = None, idempo
 
     # Enqueue and wait for completion
     batch_id = await enqueue_graph(graph, "upscale_image", idempotency_key)
+    _note_usage(batch_id, queued=True, kind="image")
     completed = await wait_for_completion(batch_id)
 
     # Extract image name from result
@@ -2151,6 +2186,7 @@ async def _upload_conditioning_images(conditioning: dict[str, list[dict]]) -> di
 async def _run_graph(graph: dict, tool: str, idempotency_key: Optional[str] = None) -> tuple[str, Optional[str]]:
     """Enqueue a graph, wait for it and return (batch_id, output image name)."""
     batch_id = await enqueue_graph(graph, tool, idempotency_key)
+    _note_usage(batch_id, queued=True, kind="image")
     logger.info(f"Enqueued batch {batch_id}, waiting for completion...")
     return await _wait_for_image(batch_id)
 
@@ -2309,6 +2345,7 @@ async def generate_video(
 ) -> str | list:
     existing = await _lookup("generate_video", idempotency_key)
     if existing:
+        _note_usage(existing, queued=True, kind="video")
         return await _existing_video(existing, include_media)
     model = model or ("ltx-2.5" if last_image_path else "wan-2.2")
     if model == "ltx-2.5":
@@ -2330,6 +2367,7 @@ async def generate_video(
     else:
         graph = await create_video_graph(first, prompt, width, height, num_frames, steps, seed, fps or 16)
     batch_id = await enqueue_graph(graph, "generate_video", idempotency_key)
+    _note_usage(batch_id, queued=True, kind="video")
     return (
         f"Video generation queued. It usually takes many minutes.\n\nBatch ID: {batch_id}\n\n"
         f"Call get_generation_result with batch_id=\"{batch_id}\" to check for the video. "
@@ -2502,6 +2540,7 @@ async def generate_image(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("generate_image", idempotency_key)
     if existing:
+        _note_usage(existing, queued=True, kind="image")
         return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Generating an image")
     model_key, checked = await _check_conditioning(controlnets, ip_adapters, model_key)
@@ -2552,6 +2591,7 @@ async def img2img(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("img2img", idempotency_key)
     if existing:
+        _note_usage(existing, queued=True, kind="image")
         return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Transforming an image")
     model_key, checked = await _check_conditioning(controlnets, ip_adapters, model_key)
@@ -2591,6 +2631,7 @@ async def upscale_image_tool(
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("upscale_image", idempotency_key)
     if existing:
+        _note_usage(existing, queued=True, kind="image")
         return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Upscaling an image")
     image_name = await _resolve_image(image_path)
