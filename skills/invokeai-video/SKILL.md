@@ -1,12 +1,20 @@
 ---
 name: invokeai-video
-description: Výroba videa z obrázku (Wan 2.2 I2V) v InvokeAI přes MCP server invokeai - scénář záběrů, parametry, spuštění renderu, předání odkazu ke stažení a zveřejnění na Mastodonu. Použij, když uživatel chce video, animaci obrázku, scénář záběrů nebo se ptá na stav či nastavení renderu.
+description: Výroba videa z obrázku (Wan 2.2 I2V, LTX-2.5 s prvním a posledním snímkem) v InvokeAI přes MCP server invokeai - scénář záběrů, parametry, spuštění renderu, předání odkazu ke stažení a zveřejnění na Mastodonu. Použij, když uživatel chce video, animaci obrázku, scénář záběrů nebo se ptá na stav či nastavení renderu.
 ---
 
 # Video v InvokeAI
 
-InvokeAI umí jen **video z obrázku** (Wan 2.2 I2V A14B), ne z pouhého textu.
-Render spouští nástroj `generate_video`. Video má nejvýš 81 snímků (asi 5 s).
+InvokeAI umí jen **video z obrázku**, ne z pouhého textu.
+Render spouští nástroj `generate_video`. Modely:
+
+- **Wan 2.2** (výchozí): jen první snímek, beze zvuku, `4n+1` snímků, nejvýš 81 (asi 5 s), 16 fps.
+- **LTX-2.5** (`model="ltx-2.5"`): se zvukem, umí i poslední snímek (`last_image_path`,
+  model se pak zvolí sám). `8n+1` snímků, nejvýš 121, 24 fps, rozměry po 32.
+  Změřeno jen 576×576 a 49 snímků (asi 4,5 min). Když se první a poslední snímek
+  hodně liší, vznikne uprostřed střih; ať na sebe navazují (např. druhý přes `img2img`).
+
+Údaje o době renderu a parametrech níže platí pro Wan 2.2.
 
 ## Nástroje
 
