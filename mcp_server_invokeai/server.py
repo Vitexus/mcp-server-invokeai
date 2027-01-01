@@ -746,8 +746,8 @@ async def _batch_output(batch_id: str, queue_id: str = DEFAULT_QUEUE_ID) -> Opti
         for node_id in prepared.get(source_id, []):
             output = results.get(node_id, {})
             if output.get("type") == output_type:
-                note = _controlnet_note(session.get("graph") or {})
-                return {**output, "controlnet_note": note} if note else output
+                note = _conditioning_note(session.get("graph") or {})
+                return {**output, "conditioning_note": note} if note else output
     return None
 
 
@@ -1253,6 +1253,8 @@ CONTROL_PREPROCESSORS = {
 }
 CONTROLNET_BASES = ("sd-1", "sd-2", "sdxl")  # what InvokeAI's `controlnet` node takes
 MAX_CONTROLNETS = 3
+IP_ADAPTER_BASES = ("sd-1", "sdxl")  # what InvokeAI's `ip_adapter` node takes
+MAX_IP_ADAPTERS = 3
 
 
 def _add_controlnets(graph: dict, controlnets: list[dict]) -> None:
@@ -1296,13 +1298,44 @@ def _add_controlnets(graph: dict, controlnets: list[dict]) -> None:
     connect("control_collect", "collection", "denoise", "control")
 
 
-def _controlnet_note(graph: dict) -> str:
-    """Name, key and base of every ControlNet in a graph; empty when it has none."""
+def _add_ip_adapters(graph: dict, ip_adapters: list[dict]) -> None:
+    """Add IP-Adapter nodes and feed them to denoise through one collector."""
+    nodes, edges = graph["nodes"], graph["edges"]
+    nodes["ip_adapter_collect"] = {"type": "collect", "id": "ip_adapter_collect", "is_intermediate": True}
+    for index, adapter in enumerate(ip_adapters):
+        node_id = f"ip_adapter_{index}"
+        nodes[node_id] = {
+            "type": "ip_adapter",
+            "id": node_id,
+            "image": {"image_name": adapter["image_name"]},
+            "ip_adapter_model": adapter["model"],
+            # The encoder of the "vit-h" adapters; InvokeAI finds it by its starter model name.
+            "clip_vision_model": "ViT-H",
+            "method": "full",
+            "weight": adapter["weight"],
+            "begin_step_percent": adapter["begin"],
+            "end_step_percent": adapter["end"],
+            "is_intermediate": True,
+        }
+        edges.append({
+            "source": {"node_id": node_id, "field": "ip_adapter"},
+            "destination": {"node_id": "ip_adapter_collect", "field": "item"},
+        })
+    edges.append({
+        "source": {"node_id": "ip_adapter_collect", "field": "collection"},
+        "destination": {"node_id": "denoise", "field": "ip_adapter"},
+    })
+
+
+def _conditioning_note(graph: dict) -> str:
+    """Name, key and base of every ControlNet and IP-Adapter in a graph; empty when it has none."""
+    kinds = {"controlnet": ("ControlNet", "control_model"), "ip_adapter": ("IP-Adapter", "ip_adapter_model")}
     lines = []
-    for node_id, node in sorted((graph.get("nodes") or {}).items()):
-        if node.get("type") == "controlnet":
-            model = node.get("control_model") or {}
-            lines.append(f"ControlNet: {model.get('name')} (key {model.get('key')}, base {model.get('base')})")
+    for _, node in sorted((graph.get("nodes") or {}).items()):
+        if node.get("type") in kinds:
+            label, field = kinds[node["type"]]
+            model = node.get(field) or {}
+            lines.append(f"{label}: {model.get('name')} (key {model.get('key')}, base {model.get('base')})")
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
@@ -1320,6 +1353,7 @@ async def create_text2img_graph(
     scheduler: str = "euler",
     seed: Optional[int] = None,
     controlnets: Optional[list[dict]] = None,
+    ip_adapters: Optional[list[dict]] = None,
 ) -> dict:
     """Create a text-to-image generation graph with optional LoRA and VAE support."""
 
@@ -1561,6 +1595,8 @@ async def create_text2img_graph(
     }
     if controlnets:
         _add_controlnets(graph, controlnets)
+    if ip_adapters:
+        _add_ip_adapters(graph, ip_adapters)
 
     return graph
 
@@ -1579,6 +1615,7 @@ async def create_img2img_graph(
     scheduler: str = "euler",
     seed: Optional[int] = None,
     controlnets: Optional[list[dict]] = None,
+    ip_adapters: Optional[list[dict]] = None,
 ) -> dict:
     """Create an image-to-image generation graph with optional LoRA and VAE support."""
 
@@ -1850,6 +1887,8 @@ async def create_img2img_graph(
     }
     if controlnets:
         _add_controlnets(graph, controlnets)
+    if ip_adapters:
+        _add_ip_adapters(graph, ip_adapters)
 
     return graph
 
@@ -1999,22 +2038,45 @@ ControlNets = Annotated[
 ]
 
 
-async def _check_controlnets(specs: list[ControlNetSpec], model_key: Optional[str]) -> tuple[str, list[dict]]:
-    """Refuse a bad request before anything is uploaded or queued.
+class IPAdapterSpec(BaseModel):
+    """One IP-Adapter reference picture applied to the generation."""
 
-    Returns the main model's key, so that the check and the graph use the same model.
-    """
-    for spec in specs:
-        if spec.begin >= spec.end:
-            raise ToolError(f"ControlNet begin ({spec.begin:g}) must be lower than end ({spec.end:g})")
-        if "/" in spec.image or "\\" in spec.image:
-            _safe_upload_path(spec.image)
+    model_config = ConfigDict(extra="forbid")
 
-    model_key = model_key or await default_model_key()
-    base = (await get_model_info(model_key) or {}).get("base")
-    if base not in CONTROLNET_BASES:
-        raise ToolError(f"ControlNet needs an sd-1, sd-2 or sdxl main model; {model_key} has base {base}")
+    model_key: str = Field(
+        description=(
+            "Key of an installed IP-Adapter (list_models with model_type='ip_adapter') that works with the ViT-H "
+            "image encoder. Its base must equal the main model's base (sd-1 or sdxl). A 'face' adapter keeps "
+            "the likeness of a face."
+        ),
+        min_length=1, max_length=256, pattern=IDENTIFIER_PATTERN,
+    )
+    image: str = Field(
+        description="Reference picture: an InvokeAI image_name or a path to an image file on the server",
+        min_length=1, max_length=4096,
+    )
+    weight: float = Field(default=1.0, description="How strongly the reference applies", ge=0.0, le=2.0)
+    begin: float = Field(default=0.0, description="Fraction of the denoising steps at which the reference starts to apply", ge=0.0, le=1.0)
+    end: float = Field(default=1.0, description="Fraction of the steps at which it stops; greater than begin", ge=0.0, le=1.0)
 
+
+IPAdapters = Annotated[
+    Optional[Annotated[list[IPAdapterSpec], Field(max_length=MAX_IP_ADAPTERS)]],
+    Field(description=(
+        f"Up to {MAX_IP_ADAPTERS} reference pictures (IP-Adapter) whose content, e.g. a face, the result should "
+        "resemble. The encoder looks at a square crop from the center, so crop a face picture around the face."
+    )),
+]
+
+
+async def _check_conditioning_kind(
+    specs: list, model_key: str, base: Optional[str], label: str, model_type: str, bases: tuple[str, ...],
+) -> list[dict]:
+    """Check the models of one kind of conditioning and describe them for the graph."""
+    if base not in bases:
+        raise ToolError(
+            f"{label} needs an {', '.join(bases[:-1])} or {bases[-1]} main model; {model_key} has base {base}"
+        )
     checked = []
     for spec in specs:
         try:
@@ -2025,32 +2087,63 @@ async def _check_controlnets(specs: list[ControlNetSpec], model_key: Optional[st
             info = None
         if not info:
             raise ToolError(
-                f"ControlNet model {spec.model_key} not found; see list_models with model_type='controlnet'"
+                f"{label} model {spec.model_key} not found; see list_models with model_type='{model_type}'"
             )
-        if info.get("type") != "controlnet":
-            raise ToolError(f"Model {spec.model_key} is of type {info.get('type')}, not controlnet")
+        if info.get("type") != model_type:
+            raise ToolError(f"Model {spec.model_key} is of type {info.get('type')}, not {model_type}")
         if any(info.get(field) is None for field in ("key", "hash", "name", "base")):
-            raise ToolError(f"ControlNet model {spec.model_key} has incomplete model information")
+            raise ToolError(f"{label} model {spec.model_key} has incomplete model information")
         if info["base"] != base:
             raise ToolError(
-                f"ControlNet {info['name']} is for {info['base']}, but the main model {model_key} is {base}; "
-                "choose a ControlNet of the same base or pass another model_key"
+                f"{label} {info['name']} is for {info['base']}, but the main model {model_key} is {base}; "
+                f"choose a model of the same base or pass another model_key"
             )
         checked.append({
             "model": {field: info[field] for field in ("key", "hash", "name", "base", "type")},
             **spec.model_dump(exclude={"model_key"}),
         })
-    return model_key, checked
-
-
-async def _upload_control_images(checked: list[dict]) -> list[dict]:
-    uploaded: dict[str, str] = {}  # one upload per file, however many ControlNets read it
-    for control in checked:
-        picture = control.pop("image")
-        if picture not in uploaded:
-            uploaded[picture] = await _resolve_image(picture)
-        control["image_name"] = uploaded[picture]
     return checked
+
+
+async def _check_conditioning(
+    controlnets: Optional[list[ControlNetSpec]], ip_adapters: Optional[list[IPAdapterSpec]],
+    model_key: Optional[str],
+) -> tuple[Optional[str], dict[str, list[dict]]]:
+    """Refuse a bad request before anything is uploaded or queued.
+
+    Returns the main model's key, so that the check and the graph use the same model, and the graph
+    builder's arguments for the kinds that were asked for.
+    """
+    kinds = [kind for kind in (
+        ("controlnets", controlnets, "ControlNet", "controlnet", CONTROLNET_BASES),
+        ("ip_adapters", ip_adapters, "IP-Adapter", "ip_adapter", IP_ADAPTER_BASES),
+    ) if kind[1]]
+    if not kinds:
+        return model_key, {}
+    for _, specs, label, _, _ in kinds:
+        for spec in specs:
+            if spec.begin >= spec.end:
+                raise ToolError(f"{label} begin ({spec.begin:g}) must be lower than end ({spec.end:g})")
+            if "/" in spec.image or "\\" in spec.image:
+                _safe_upload_path(spec.image)
+
+    model_key = model_key or await default_model_key()
+    base = (await get_model_info(model_key) or {}).get("base")
+    return model_key, {
+        argument: await _check_conditioning_kind(specs, model_key, base, label, model_type, bases)
+        for argument, specs, label, model_type, bases in kinds
+    }
+
+
+async def _upload_conditioning_images(conditioning: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    uploaded: dict[str, str] = {}  # one upload per file, however many adapters read it
+    for items in conditioning.values():
+        for item in items:
+            picture = item.pop("image")
+            if picture not in uploaded:
+                uploaded[picture] = await _resolve_image(picture)
+            item["image_name"] = uploaded[picture]
+    return conditioning
 
 
 async def _run_graph(graph: dict, tool: str, idempotency_key: Optional[str] = None) -> tuple[str, Optional[str]]:
@@ -2243,7 +2336,7 @@ async def get_queue_status(
 )
 async def list_models_tool(
     model_type: Annotated[
-        Literal["main", "vae", "lora", "controlnet", "embedding", "spandrel_image_to_image"],
+        Literal["main", "vae", "lora", "controlnet", "ip_adapter", "embedding", "spandrel_image_to_image"],
         Field(description="Type of models to list"),
     ] = "main",
 ) -> str:
@@ -2306,7 +2399,7 @@ async def _generation_result(
                     text=_bounded_output(
                         f"Image generated successfully!\n\nBatch ID: {batch_id}\nImage Name: {image_name}\n"
                         f"Image URL (internal network only): {image_url}\n\nYou can view the image at (internal network only): {_view_url(image_name)}"
-                        f"{output.get('controlnet_note', '')}"
+                        f"{output.get('conditioning_note', '')}"
                     ),
                 ),
             ]
@@ -2331,22 +2424,21 @@ async def generate_image(
     vae_key: Annotated[Optional[str], Field(description="VAE model identifier (optional, overrides model's built-in VAE)", min_length=1, max_length=256, pattern=IDENTIFIER_PATTERN)] = None,
     idempotency_key: IdempotencyKey = None,
     controlnets: ControlNets = None,
+    ip_adapters: IPAdapters = None,
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("generate_image", idempotency_key)
     if existing:
         return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Generating an image")
-    control = {}
-    if controlnets:
-        model_key, checked = await _check_controlnets(controlnets, model_key)
-        control["controlnets"] = await _upload_control_images(checked)
+    model_key, checked = await _check_conditioning(controlnets, ip_adapters, model_key)
+    conditioning = await _upload_conditioning_images(checked)
     graph = await create_text2img_graph(
         prompt=prompt, negative_prompt=negative_prompt, model_key=model_key,
         lora_key=lora_key, lora_weight=lora_weight, vae_key=vae_key,
         width=width, height=height, steps=steps, cfg_scale=cfg_scale,
-        scheduler=scheduler, seed=seed, **control,
+        scheduler=scheduler, seed=seed, **conditioning,
     )
-    note = _controlnet_note(graph)
+    note = _conditioning_note(graph)
     try:
         batch_id, image_name = await _run_graph(graph, "generate_image", idempotency_key)
     except GenerationPending as pending:
@@ -2382,23 +2474,22 @@ async def img2img(
     vae_key: Annotated[Optional[str], Field(description="VAE model identifier (optional, overrides model's built-in VAE)", min_length=1, max_length=256, pattern=IDENTIFIER_PATTERN)] = None,
     idempotency_key: IdempotencyKey = None,
     controlnets: ControlNets = None,
+    ip_adapters: IPAdapters = None,
 ) -> list[TextContent | ImageContent]:
     existing = await _lookup("img2img", idempotency_key)
     if existing:
         return await _generation_result(existing, int(MAX_WAIT_SECONDS))
     logger.info("Transforming an image")
-    checked = []
-    if controlnets:
-        model_key, checked = await _check_controlnets(controlnets, model_key)
+    model_key, checked = await _check_conditioning(controlnets, ip_adapters, model_key)
     image_name = await _resolve_image(image_path)
-    control = {"controlnets": await _upload_control_images(checked)} if checked else {}
+    conditioning = await _upload_conditioning_images(checked)
     graph = await create_img2img_graph(
         image_name=image_name, prompt=prompt, negative_prompt=negative_prompt,
         strength=strength, model_key=model_key, lora_key=lora_key,
         lora_weight=lora_weight, vae_key=vae_key, steps=steps,
-        cfg_scale=cfg_scale, scheduler=scheduler, seed=seed, **control,
+        cfg_scale=cfg_scale, scheduler=scheduler, seed=seed, **conditioning,
     )
-    note = _controlnet_note(graph)
+    note = _conditioning_note(graph)
     try:
         batch_id, result_name = await _run_graph(graph, "img2img", idempotency_key)
     except GenerationPending as pending:

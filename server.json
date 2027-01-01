@@ -154,6 +154,7 @@
               "readOnlyHint": true
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "queue_id": {
                   "default": "default",
@@ -164,8 +165,7 @@
                   "type": "string"
                 }
               },
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -179,6 +179,7 @@
               "readOnlyHint": true
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "model_type": {
                   "default": "main",
@@ -188,14 +189,14 @@
                     "vae",
                     "lora",
                     "controlnet",
+                    "ip_adapter",
                     "embedding",
                     "spandrel_image_to_image"
                   ],
                   "type": "string"
                 }
               },
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -209,6 +210,7 @@
               "readOnlyHint": true
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "batch_id": {
                   "description": "Batch ID returned by a generation that was still running",
@@ -238,8 +240,7 @@
               "required": [
                 "batch_id"
               ],
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -253,6 +254,7 @@
               "readOnlyHint": false
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "image_path": {
                   "description": "image_name of a previous generation, or a path to the first frame on the server",
@@ -347,8 +349,7 @@
                 "image_path",
                 "prompt"
               ],
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -362,6 +363,7 @@
               "readOnlyHint": false
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "prompt": {
                   "description": "The text prompt describing the image to generate",
@@ -595,13 +597,70 @@
                   ],
                   "default": null,
                   "description": "Up to 3 ControlNets that make the result follow the layout, edges or pose of a picture. The result keeps the requested size; a control picture with other proportions is center-cropped."
+                },
+                "ip_adapters": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One IP-Adapter reference picture applied to the generation.",
+                        "properties": {
+                          "model_key": {
+                            "description": "Key of an installed IP-Adapter (list_models with model_type='ip_adapter') that works with the ViT-H image encoder. Its base must equal the main model's base (sd-1 or sdxl). A 'face' adapter keeps the likeness of a face.",
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+                            "type": "string"
+                          },
+                          "image": {
+                            "description": "Reference picture: an InvokeAI image_name or a path to an image file on the server",
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "weight": {
+                            "default": 1.0,
+                            "description": "How strongly the reference applies",
+                            "maximum": 2.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          },
+                          "begin": {
+                            "default": 0.0,
+                            "description": "Fraction of the denoising steps at which the reference starts to apply",
+                            "maximum": 1.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          },
+                          "end": {
+                            "default": 1.0,
+                            "description": "Fraction of the steps at which it stops; greater than begin",
+                            "maximum": 1.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "model_key",
+                          "image"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Up to 3 reference pictures (IP-Adapter) whose content, e.g. a face, the result should resemble. The encoder looks at a square crop from the center, so crop a face picture around the face."
                 }
               },
               "required": [
                 "prompt"
               ],
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -615,6 +674,7 @@
               "readOnlyHint": false
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "image_path": {
                   "description": "Path to the source image file to transform, OR image_name from a previous generation",
@@ -847,14 +907,71 @@
                   ],
                   "default": null,
                   "description": "Up to 3 ControlNets that make the result follow the layout, edges or pose of a picture. The result keeps the requested size; a control picture with other proportions is center-cropped."
+                },
+                "ip_adapters": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One IP-Adapter reference picture applied to the generation.",
+                        "properties": {
+                          "model_key": {
+                            "description": "Key of an installed IP-Adapter (list_models with model_type='ip_adapter') that works with the ViT-H image encoder. Its base must equal the main model's base (sd-1 or sdxl). A 'face' adapter keeps the likeness of a face.",
+                            "maxLength": 256,
+                            "minLength": 1,
+                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+                            "type": "string"
+                          },
+                          "image": {
+                            "description": "Reference picture: an InvokeAI image_name or a path to an image file on the server",
+                            "maxLength": 4096,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "weight": {
+                            "default": 1.0,
+                            "description": "How strongly the reference applies",
+                            "maximum": 2.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          },
+                          "begin": {
+                            "default": 0.0,
+                            "description": "Fraction of the denoising steps at which the reference starts to apply",
+                            "maximum": 1.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          },
+                          "end": {
+                            "default": 1.0,
+                            "description": "Fraction of the steps at which it stops; greater than begin",
+                            "maximum": 1.0,
+                            "minimum": 0.0,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "model_key",
+                          "image"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 3,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Up to 3 reference pictures (IP-Adapter) whose content, e.g. a face, the result should resemble. The encoder looks at a square crop from the center, so crop a face picture around the face."
                 }
               },
               "required": [
                 "image_path",
                 "prompt"
               ],
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {
@@ -868,6 +985,7 @@
               "readOnlyHint": false
             },
             "inputSchema": {
+              "additionalProperties": false,
               "properties": {
                 "image_path": {
                   "description": "Path to the image file to upscale, OR image_name from a previous generation",
@@ -909,8 +1027,7 @@
               "required": [
                 "image_path"
               ],
-              "type": "object",
-              "additionalProperties": false
+              "type": "object"
             }
           },
           {

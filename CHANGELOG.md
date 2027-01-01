@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   choice and publishing a video to Mastodon.
 
 ### Added
+- `ip_adapters` in `generate_image` and `img2img` (up to 3 reference pictures, e.g. a
+  face) and `ip_adapter` in `list_models`.
 - `get_generation_result` adds the latest intermediate frame to the answer about a
   running job, when InvokeAI has a preview of it (not with `include_media="none"`).
 - `upload_image`: send an image (base64, optional `sha256`) from the client and get its
