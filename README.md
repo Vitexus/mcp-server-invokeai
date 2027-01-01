@@ -286,6 +286,7 @@ Generate images from text prompts with optional LoRA support.
 - `vae_key` (string, optional): VAE model identifier to override model's built-in VAE
 - `idempotency_key` (string, optional): Retry key, see [Waiting, progress and safe retries](#waiting-progress-and-safe-retries)
 - `controlnets` (list, optional, max 3): see [ControlNet](#controlnet)
+- `ip_adapters` (list, optional, max 3): see [IP-Adapter](#ip-adapter-reference-picture)
 
 **Example:**
 
@@ -319,6 +320,7 @@ Transform existing images using text guidance with optional LoRA support.
 - `vae_key` (string, optional): VAE model identifier to override model's built-in VAE
 - `idempotency_key` (string, optional): Retry key, see [Waiting, progress and safe retries](#waiting-progress-and-safe-retries)
 - `controlnets` (list, optional, max 3): see [ControlNet](#controlnet)
+- `ip_adapters` (list, optional, max 3): see [IP-Adapter](#ip-adapter-reference-picture)
 
 **Example:**
 
@@ -401,6 +403,44 @@ Limits:
 - The response text names every ControlNet used (name, key, base). Control images
   are not returned.
 
+#### IP-Adapter (reference picture)
+
+`generate_image` and `img2img` take up to three reference pictures in `ip_adapters`.
+The result then resembles their content; a `face` adapter keeps the likeness of a
+face. It can be combined with `controlnets`.
+
+```json
+{
+  "prompt": "portrait photo of a woman in a garden",
+  "model_key": "<SDXL main model key>",
+  "width": 1024,
+  "height": 1024,
+  "ip_adapters": [
+    {
+      "model_key": "<ip-adapter-plus-face_sdxl_vit-h key>",
+      "image": "<image_name of the reference face>",
+      "weight": 0.6
+    }
+  ]
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `model_key` | required | Installed IP-Adapter (`list_models` with `model_type: "ip_adapter"`) of the same base as the main model |
+| `image` | required | InvokeAI `image_name` or a file on the server (same rules as for ControlNet) |
+| `weight` | 1.0 | Strength, 0–2; for faces about 0.5–0.8 leaves the prompt some room |
+| `begin`, `end` | 0, 1 | Part of the denoising steps the reference is active in; `begin` < `end` |
+
+Limits:
+
+- `sd-1` and `sdxl` only, and only adapters that use the **ViT-H** image encoder
+  (`..._vit-h` for SDXL). The SDXL `ip-adapter_sdxl` trained with ViT-bigG does not work.
+- InvokeAI looks the encoder up by the name `IP Adapter SD1.5 Image Encoder`; if no
+  model has that name, it downloads one during the first generation.
+- The encoder sees a square crop from the center of the picture, so crop a face
+  picture around the face.
+
 #### `upscale_image`
 
 Enhance image resolution using AI upscaling.
@@ -423,7 +463,7 @@ List available models in your InvokeAI instance.
 
 **Parameters:**
 
-- `model_type` (string, optional, default: "main"): Model type (main, vae, lora, controlnet, embedding, spandrel_image_to_image)
+- `model_type` (string, optional, default: "main"): Model type (main, vae, lora, controlnet, ip_adapter, embedding, spandrel_image_to_image)
 
 **Example:**
 
